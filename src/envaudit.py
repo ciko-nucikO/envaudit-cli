@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 import sys
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 
 
@@ -83,6 +85,43 @@ def result_payload(result: AuditResult) -> dict[str, object]:
     }
 
 
+def open_history(path: Path) -> sqlite3.Connection:
+    connection = sqlite3.connect(path)
+    connection.execute(
+        '''
+        CREATE TABLE IF NOT EXISTS audit_runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            actual_path TEXT NOT NULL,
+            schema_path TEXT NOT NULL,
+            missing_count INTEGER NOT NULL,
+            empty_count INTEGER NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        '''
+    )
+    connection.commit()
+    return connection
+
+
+def record_run(
+    connection: sqlite3.Connection,
+    actual_path: Path,
+    schema_path: Path,
+    result: AuditResult,
+) -> None:
+    connection.execute(
+        'INSERT INTO audit_runs (actual_path, schema_path, missing_count, empty_count, created_at) VALUES (?, ?, ?, ?, ?)',
+        (
+            str(actual_path),
+            str(schema_path),
+            len(result.missing),
+            len(result.empty),
+            datetime.now(timezone.utc).isoformat(timespec='seconds'),
+        ),
+    )
+    connection.commit()
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog='envaudit',
@@ -91,6 +130,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('actual', type=Path, help='env file to check')
     parser.add_argument('schema', type=Path, help='schema file, usually .env.example')
     parser.add_argument('--json', action='store_true', help='emit JSON instead of text')
+    parser.add_argument('--db', type=Path, help='record the run in a SQLite database')
     return parser
 
 
@@ -105,6 +145,20 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     result = audit(actual, required)
+    if args.db is not None:
+        try:
+            connection = open_history(args.db)
+        except sqlite3.Error as exc:
+            print(f'envaudit: cannot open history: {exc}', file=sys.stderr)
+            return 2
+        try:
+            record_run(connection, args.actual, args.schema, result)
+        except sqlite3.Error as exc:
+            print(f'envaudit: cannot record history: {exc}', file=sys.stderr)
+            return 2
+        finally:
+            connection.close()
+
     if args.json:
         print(json.dumps(result_payload(result), indent=2, sort_keys=True))
     else:
