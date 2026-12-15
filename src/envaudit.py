@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import argparse
+import json
+import sys
 from dataclasses import dataclass
+from pathlib import Path
 
 
 class EnvParseError(ValueError):
@@ -44,7 +48,7 @@ def parse_env_text(text: str, source: str = '<text>') -> dict[str, str]:
     return entries
 
 
-def read_env(path):
+def read_env(path: Path) -> dict[str, str]:
     return parse_env_text(path.read_text(encoding='utf-8'), str(path))
 
 
@@ -68,3 +72,45 @@ def format_text(result: AuditResult) -> str:
     if not lines:
         return 'ok' + chr(10)
     return chr(10).join(lines) + chr(10)
+
+
+def result_payload(result: AuditResult) -> dict[str, object]:
+    return {
+        'ok': result.ok,
+        'missing': list(result.missing),
+        'empty': list(result.empty),
+        'unexpected': list(result.unexpected),
+    }
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog='envaudit',
+        description='Compare an env file with a required-key schema.',
+    )
+    parser.add_argument('actual', type=Path, help='env file to check')
+    parser.add_argument('schema', type=Path, help='schema file, usually .env.example')
+    parser.add_argument('--json', action='store_true', help='emit JSON instead of text')
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        actual = read_env(args.actual)
+        required = read_env(args.schema)
+    except (OSError, EnvParseError) as exc:
+        print(f'envaudit: {exc}', file=sys.stderr)
+        return 2
+
+    result = audit(actual, required)
+    if args.json:
+        print(json.dumps(result_payload(result), indent=2, sort_keys=True))
+    else:
+        sys.stdout.write(format_text(result))
+    return 0 if result.ok else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
